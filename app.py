@@ -3,190 +3,195 @@ import time
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title="Smart UPI Checkout & Failure Recovery Simulator", layout="wide")
-st.title("💳 Smart UPI Checkout & Failure Recovery Simulator")
-st.caption("Fintech PM Case Study: Reducing payment gateway drop-offs using real-time bank health routing & 1-click UPI Lite / VPA fallbacks.")
+st.set_page_config(page_title="In-App UPI Smart Routing & Failure Recovery Simulator", layout="wide")
+st.title("💳 In-App UPI Smart Routing & Failure Recovery Simulator")
+st.caption(
+    "Fintech PM Case Study (UPI TPAP App Sheet): Reducing payment drop-offs during remitter bank outages "
+    "using in-app bank health signals, UPI Lite, and linked backup bank accounts."
+)
+
+st.info(
+    "📱 **Product Context & Scope:** Because merchant gateways cannot view a user's UPI Lite balance or secondary bank accounts, "
+    "this feature is designed for the **UPI App payment sheet** (e.g., PhonePe, GPay, Paytm) where linked accounts and wallet state reside. "
+    "All bank success rates, latencies, and funnel projections below are **simulated model assumptions**."
+)
 
 # --- SIDEBAR: CHAOS & NETWORK SIMULATOR ---
 with st.sidebar:
-    st.header("1. Gateway Chaos Simulator")
-    st.caption("Simulate real-world Indian UPI infrastructure outages:")
-    
+    st.header("1. Bank & Network Chaos Simulator")
+    st.caption("Simulate real-world Indian UPI infrastructure states:")
+
     bank_status = st.selectbox(
-        "Remitter Bank Health (e.g., SBI / HDFC)",
+        "Primary Remitter Bank Health (SBI ••4821)",
         [
-            "Healthy (98% Success Rate)",
-            "Degraded — SBI Server Latency (62% Success)",
-            "Outage — SBI Remitter Timeout U30 (28% Success)",
-            "NPCI Throttling Spike — Error 91 (45% Success)"
+            "Healthy (98% Assumed Success)",
+            "Degraded — SBI Server Latency (62% Assumed Success)",
+            "Outage — SBI Remitter Timeout U30 (28% Assumed Success)",
+            "NPCI Throttling Spike — Error 91 (45% Assumed Success)"
         ],
         index=2
     )
-    
-    order_amount = st.number_input("Cart Order Amount (₹)", min_value=50, max_value=100000, value=850, step=50)
-    upi_lite_balance = st.number_input("User's UPI Lite Wallet Balance (₹)", min_value=0, max_value=2000, value=1200, step=100)
-    
+
+    order_amount = st.number_input("Payment Amount (₹)", min_value=50, max_value=100000, value=850, step=50)
+    upi_lite_balance = st.number_input("On-Device UPI Lite Balance (₹)", min_value=0, max_value=2000, value=1200, step=100)
+
     st.divider()
-    st.header("2. PM Friction Guardrail")
+    st.header("2. PM Friction Controls")
     show_proactive_nudge = st.toggle("Enable Proactive Bank-Health Nudge", value=True)
-    enable_smart_fallback = st.toggle("Enable 1-Click Smart Fallback on Failure", value=True)
+    enable_smart_fallback = st.toggle("Enable 1-Tap Smart Fallback on Failure", value=True)
 
-# Determine failure probability from chaos setting
 FAILURE_RATES = {
-    "Healthy (98% Success Rate)": (0.02, "None", "Healthy"),
-    "Degraded — SBI Server Latency (62% Success)": (0.38, "U30: Remitter Bank Response Delayed", "Degraded"),
-    "Outage — SBI Remitter Timeout U30 (28% Success)": (0.72, "U30: SBI Core Banking Server Timeout", "Critical Outage"),
-    "NPCI Throttling Spike — Error 91 (45% Success)": (0.55, "91: NPCI Switch Rate Limit Exceeded", "Degraded")
+    "Healthy (98% Assumed Success)": (0.02, "None", "Healthy"),
+    "Degraded — SBI Server Latency (62% Assumed Success)": (0.38, "U30: Remitter Bank Response Delayed", "Degraded"),
+    "Outage — SBI Remitter Timeout U30 (28% Assumed Success)": (0.72, "U30: SBI Core Banking Server Timeout", "Critical Outage"),
+    "NPCI Throttling Spike — Error 91 (45% Assumed Success)": (0.55, "91: NPCI Switch Rate Limit Exceeded", "Degraded")
 }
-fail_prob, error_code, health_tag = FAILURE_RATES[bank_status]
-upi_lite_eligible = (order_amount <= 1000) and (upi_lite_balance >= order_amount)
 
-# --- TABS: INTERACTIVE CHECKOUT VS. 1,000-ORDER FUNNEL SIMULATION ---
-tab1, tab2 = st.tabs(["📱 Interactive Checkout Experience (A/B)", "📊 1,000-Order Funnel & GMV Impact"])
+fail_prob, error_code, health_tag = FAILURE_RATES[bank_status]
+primary_sr_pct = int(round((1 - fail_prob) * 100))
+
+# UPI Lite rules: per-transaction cap is ₹1,000 AND balance must cover order_amount
+upi_lite_eligible = (order_amount <= 1000) and (upi_lite_balance >= order_amount)
+if order_amount > 1000:
+    lite_ineligible_reason = "Disabled: Exceeds ₹1,000 per-transaction UPI Lite cap"
+elif upi_lite_balance < order_amount:
+    lite_ineligible_reason = f"Disabled: Insufficient UPI Lite balance (₹{upi_lite_balance:,} < ₹{order_amount:,})"
+else:
+    lite_ineligible_reason = ""
+
+# Track post-failure states across reruns so 1-tap recovery buttons work interactively
+if "std_failed" not in st.session_state:
+    st.session_state.std_failed = False
+if "smart_failed" not in st.session_state:
+    st.session_state.smart_failed = False
+if "smart_recovered_msg" not in st.session_state:
+    st.session_state.smart_recovered_msg = ""
+
+tab1, tab2 = st.tabs(["📱 In-App UPI Payment Sheet (A/B)", "📊 Estimated Funnel & GMV Impact (1,000 Attempts)"])
 
 with tab1:
     col_std, col_smart = st.columns(2)
 
-    # LEFT: STANDARD DUMB CHECKOUT
+    # LEFT: STANDARD UPI APP FLOW (NO PROACTIVE NUDGE, NO SMART FALLBACK)
     with col_std:
-        st.subheader("Baseline: Standard UPI Checkout")
-        st.info(f"**Payable Amount:** ₹{order_amount:,} | **Method:** `rahul.k@oksbi` (SBI)")
-        
-        if st.button("Pay ₹" + f"{order_amount:,}" + " (Standard Flow)", key="btn_std"):
-            with st.spinner("Waiting for SBI server response..."):
-                time.sleep(0.8)
-            
-            # Deterministic fail if outage > 50% for clear demo, else probabilistic
+        st.subheader("Baseline: Standard UPI App Flow")
+        st.markdown(f"**Payable Amount:** ₹{order_amount:,} | **Default Account:** Linked SBI Savings (`••4821`)")
+
+        if st.button(f"Pay ₹{order_amount:,} via SBI ••4821 (Standard)", key="btn_std"):
+            st.session_state.std_failed = False
+            with st.spinner("Waiting for SBI remitter bank response..."):
+                time.sleep(0.7)
+
             failed = True if fail_prob >= 0.35 else (random.random() < fail_prob)
             if failed:
-                st.error(f"❌ **Payment Failed ({error_code})**\n\nMoney was not deducted. Please try again later.")
-                st.caption("📉 **UX Dead-End:** No fallback suggested. ~74% of users abandon the cart here.")
+                st.session_state.std_failed = True
             else:
                 st.success(f"✅ **Payment of ₹{order_amount:,} Successful!**")
 
-    # RIGHT: SMART RECOVERY CHECKOUT
+        if st.session_state.std_failed:
+            st.error(f"❌ **Payment Failed ({error_code})**\n\nYour money was not deducted. Please try again later.")
+            st.caption("📉 **Baseline Dead-End:** User is dropped back to the merchant app with no linked-account or UPI Lite fallback.")
+
+    # RIGHT: SMART ROUTING & RECOVERY IN-APP FLOW
     with col_smart:
-        st.subheader("Smart Checkout (Your Product)")
-        
-        # Proactive Nudge before user clicks Pay
+        st.subheader("Smart Flow: In-App Routing & Recovery")
+
+        # Proactive Nudge (only shown when bank is unhealthy AND nudge toggle is ON)
         if health_tag != "Healthy" and show_proactive_nudge:
             if upi_lite_eligible:
                 st.warning(
-                    f"⚠️ **Low SBI Success Rate Detected ({int((1-fail_prob)*100)}%)**\n\n"
-                    f"Recommended: Pay instantly via **UPI Lite** (PIN-less, bypasses bank server) — Balance: ₹{upi_lite_balance:,}"
+                    f"⚠️ **Low SBI Success Rate ({primary_sr_pct}% Assumed)**\n\n"
+                    f"Recommended: Pay PIN-less via **UPI Lite** (bypasses remitter bank server) — ₹{upi_lite_balance:,} available."
                 )
             else:
                 st.warning(
-                    f"⚠️ **High Failure Rate on `@oksbi` ({int((1-fail_prob)*100)}% success)**\n\n"
-                    "Recommended: Switch to your secondary HDFC handle (`rahul.k@okhdfcbank`) for 98% success."
+                    f"⚠️ **Low SBI Success Rate ({primary_sr_pct}% Assumed)**\n\n"
+                    "Recommended: Switch to your **Linked HDFC Savings (`••9104`)** (~98% assumed success)."
                 )
 
-        chosen_rail = st.radio(
-            "Select Payment Rail",
-            [
-                f"⚡ UPI Lite (PIN-less Instant — ₹{upi_lite_balance:,} avail.)" if upi_lite_eligible else "⚡ UPI Lite (Ineligible: Amount > ₹1,000 or Low Balance)",
-                "🏦 Primary VPA: rahul.k@oksbi (SBI)",
-                "🏦 Secondary VPA: rahul.k@okhdfcbank (HDFC - 98% SR)"
-            ],
-            index=0 if (health_tag != "Healthy" and show_proactive_nudge and upi_lite_eligible) else 1
-        )
+        # Build rail options dynamically based on UPI Lite eligibility
+        rail_options = []
+        if upi_lite_eligible:
+            rail_options.append(f"⚡ UPI Lite Wallet (PIN-less — ₹{upi_lite_balance:,} avail.)")
+        rail_options.append(f"🏦 Linked SBI Savings ••4821 ({primary_sr_pct}% assumed SR)")
+        rail_options.append("🏦 Linked HDFC Savings ••9104 (98% assumed SR)")
 
-        if st.button("Pay ₹" + f"{order_amount:,}" + " (Smart Flow)", type="primary", key="btn_smart"):
-            with st.spinner("Smart routing transaction..."):
-                time.sleep(0.6)
-            
-            if "UPI Lite" in chosen_rail and upi_lite_eligible:
-                st.success(f"✅ **Paid ₹{order_amount:,} in 0.4s via UPI Lite!** (Bypassed SBI Server Outage)")
-            elif "okhdfcbank" in chosen_rail:
-                st.success(f"✅ **Paid ₹{order_amount:,} via Secondary HDFC VPA!** (98% Success Route)")
+        if not upi_lite_eligible:
+            st.caption(f"ℹ️ *UPI Lite unavailable — {lite_ineligible_reason}.*")
+
+        # Default selection: if unhealthy + nudge ON, pre-select healthiest rail; otherwise keep default SBI
+        if health_tag != "Healthy" and show_proactive_nudge:
+            default_idx = 0 if upi_lite_eligible else 1
+        else:
+            default_idx = 1 if upi_lite_eligible else 0
+
+        chosen_rail = st.radio("Select Linked Payment Account", rail_options, index=default_idx)
+
+        if st.button(f"Pay ₹{order_amount:,} (Smart Flow)", type="primary", key="btn_smart"):
+            st.session_state.smart_failed = False
+            st.session_state.smart_recovered_msg = ""
+            with st.spinner("Processing payment inside UPI app..."):
+                time.sleep(0.5)
+
+            if "UPI Lite" in chosen_rail:
+                st.success(f"✅ **Paid ₹{order_amount:,} via UPI Lite (Simulated ~0.4s)!** Bypassed SBI remitter outage.")
+            elif "HDFC" in chosen_rail:
+                st.success(f"✅ **Paid ₹{order_amount:,} via Linked HDFC Savings ••9104!** (98% assumed success route)")
             else:
-                # Primary SBI attempted
                 failed = True if fail_prob >= 0.35 else (random.random() < fail_prob)
                 if not failed:
-                    st.success(f"✅ **Payment of ₹{order_amount:,} Successful!**")
+                    st.success(f"✅ **Paid ₹{order_amount:,} via Linked SBI Savings ••4821!**")
                 else:
-                    st.error(f"❌ **SBI Server Timed Out ({error_code})**")
-                    if enable_smart_fallback:
-                        if upi_lite_eligible:
-                            st.success(
-                                f"💡 **Instant Recovery Option:** Complete this ₹{order_amount:,} payment in 1 tap using your **UPI Lite** wallet (No PIN required)!"
-                            )
-                            st.button(f"⚡ 1-Tap Retry with UPI Lite (₹{order_amount:,})", key="recover_lite")
-                        else:
-                            st.success(
-                                "💡 **Instant Recovery Option:** SBI servers are down. Retry with your saved **HDFC VPA (`@okhdfcbank`)** (98% current success rate)."
-                            )
-                            st.button("🔄 1-Tap Retry via @okhdfcbank", key="recover_vpa")
+                    st.session_state.smart_failed = True
+
+        # Post-Failure Smart Recovery Card + Interactive 1-Tap Retry
+        if st.session_state.smart_failed:
+            st.error(f"❌ **SBI Remitter Bank Timed Out ({error_code})**")
+            if enable_smart_fallback:
+                if upi_lite_eligible:
+                    st.info(
+                        f"💡 **1-Tap Smart Recovery:** Complete this ₹{order_amount:,} payment instantly using your "
+                        f"on-device **UPI Lite** balance (No PIN or SBI bank server needed)."
+                    )
+                    if st.button(f"⚡ 1-Tap Pay ₹{order_amount:,} with UPI Lite", key="btn_recover_lite"):
+                        st.session_state.smart_failed = False
+                        st.session_state.smart_recovered_msg = (
+                            f"✅ **Recovered! Paid ₹{order_amount:,} via UPI Lite (Simulated ~0.4s)** after SBI timeout."
+                        )
+                        st.rerun()
+                else:
+                    st.info(
+                        "💡 **1-Tap Smart Recovery:** SBI servers are experiencing an outage. "
+                        "Switch to your **Linked HDFC Savings (`••9104`)** (~98% assumed success)."
+                    )
+                    if st.button(f"🔄 1-Tap Retry ₹{order_amount:,} via HDFC ••9104", key="btn_recover_hdfc"):
+                        st.session_state.smart_failed = False
+                        st.session_state.smart_recovered_msg = (
+                            f"✅ **Recovered! Paid ₹{order_amount:,} via Linked HDFC Savings ••9104** after SBI timeout."
+                        )
+                        st.rerun()
+
+        if st.session_state.smart_recovered_msg:
+            st.success(st.session_state.smart_recovered_msg)
 
 with tab2:
-    st.subheader("Simulated Conversion Funnel & GMV Impact (1,000 Checkout Attempts)")
-    st.caption(f"Simulating 1,000 users attempting a ₹{order_amount:,} payment under `{bank_status}`.")
+    st.subheader("Estimated Conversion & GMV Impact (Simulated 1,000 Attempts)")
+    st.warning(
+        "⚠️ **Simulated Model Estimate:** All figures below are illustrative projections based on the adjustable assumptions "
+        "in the expanders below—not live production revenue."
+    )
 
-    # Funnel Math grounded in realistic Indian payment gateway benchmarks
+    with st.expander("⚙️ Adjust Simulation Model Assumptions", expanded=True):
+        a1, a2, a3 = st.columns(3)
+        manual_retry_pct = a1.slider("Baseline Manual Retry Rate (%)", 5, 50, 22, 1) / 100.0
+        proactive_shift_pct = a2.slider("Smart Nudge Pre-Pay Shift (%)", 10, 80, 45, 5) / 100.0
+        fallback_uptake_pct = a3.slider("Post-Failure 1-Tap Fallback Uptake (%)", 10, 85, 58, 2) / 100.0
+
     total_attempts = 1000
-    
-    # Standard Flow:
+    backup_rail_sr = 0.98
+
+    # Baseline Standard Flow
     std_initial_success = round(total_attempts * (1 - fail_prob))
     std_failures = total_attempts - std_initial_success
-    # Only ~22% manually retry on a generic error screen, and retry faces same bank failure rate
-    std_manual_retries = round(std_failures * 0.22)
+    std_manual_retries = round(std_failures * manual_retry_pct)
     std_retry_success = round(std_manual_retries * (1 - fail_prob))
-    std_total_success = std_initial_success + std_retry_success
-    std_gmv = std_total_success * order_amount
-
-    # Smart Recovery Flow:
-    # 1. Proactive nudge shifts 45% of users away from failing bank BEFORE attempt if enabled
-    proactive_shifted = round(total_attempts * 0.45) if (health_tag != "Healthy" and show_proactive_nudge) else 0
-    remaining_primary = total_attempts - proactive_shifted
-    
-    smart_proactive_success = round(proactive_shifted * 0.98)
-    smart_primary_success = round(remaining_primary * (1 - fail_prob))
-    smart_primary_failures = remaining_primary - smart_primary_success
-    
-    # 2. Smart fallback recovers 58% of primary failures via 1-tap UPI Lite / secondary VPA
-    smart_recovered = round(smart_primary_failures * 0.58 * 0.97) if enable_smart_fallback else 0
-    smart_total_success = smart_proactive_success + smart_primary_success + smart_recovered
-    smart_gmv = smart_total_success * order_amount
-
-    recovered_orders = smart_total_success - std_total_success
-    recovered_gmv = smart_gmv - std_gmv
-    conv_lift = ((smart_total_success - std_total_success) / total_attempts) * 100
-
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Standard Checkout Conv.", f"{(std_total_success/10):.1f}%", f"{std_total_success} orders")
-    c2.metric("Smart Checkout Conv.", f"{(smart_total_success/10):.1f}%", f"{conv_lift:+.1f}% lift")
-    c3.metric("Recovered Orders", f"+{recovered_orders}", "Out of 1,000 attempts")
-    c4.metric("Recovered GMV", f"₹{recovered_gmv:,}", f"At ₹{order_amount:,} AOV")
-
-    funnel_df = pd.DataFrame({
-        "Funnel Stage": [
-            "1. Checkout Initiated",
-            "2. Proactive Pre-Pay Reroute (Healthy Rail)",
-            "3. Initial Attempt Succeeded",
-            "4. Post-Failure Smart Recovery Succeeded",
-            "5. Final Completed Orders"
-        ],
-        "Standard Checkout (Users)": [
-            total_attempts,
-            0,
-            std_initial_success,
-            std_retry_success,
-            std_total_success
-        ],
-        "Smart Recovery Checkout (Users)": [
-            total_attempts,
-            proactive_shifted,
-            smart_proactive_success + smart_primary_success,
-            smart_recovered,
-            smart_total_success
-        ]
-    })
-
-    st.dataframe(funnel_df, use_container_width=True)
-
-    st.markdown("### PM Trade-Off Analysis")
-    st.markdown(
-        "- **Friction vs. Conversion Trade-Off:** Showing a proactive bank-health warning adds 1 extra visual element before payment, which can create minor hesitation when a bank is only mildly degraded. However, during severe remitter outages (`U30`), proactive routing prevents hard failures and recovers **+"
-        f"{conv_lift:.1f}%** conversion.\n"
-        "- **Guardrail Metric:** Track **Checkout Time-to-Complete (seconds)** and **False-Alarm Nudge Rate** so proactive warnings only trigger when a bank's 5-minute rolling success rate drops below **75%**."
-    )
